@@ -13,3 +13,7 @@ build/
 .alembic.ini
 pgdata/
 redisdata/
+
+# Vendor sample dumps (too large for git)
+.docs/.docs_vendor/*.xml
+.docs/.docs_vendor/*.zip
