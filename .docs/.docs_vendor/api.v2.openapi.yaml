@@ -1,0 +1,1903 @@
+openapi: 3.0.0
+# ══════════════════════════════════════════════════════════
+servers:
+  - url: https://mimtest.svrauto.ru/
+    description: Тестовый сервер
+  - url: https://webmim.svrauto.ru/
+    description: Рабочий сервер
+  - url: http://beta.mim.loc/
+    description: Бета-сервер
+  - url: http://localhost/
+    description: Локальный сервер для разработки
+# ══════════════════════════════════════════════════════════
+info:
+  title: 'МИМ API v2'
+  description: |
+    # Управление заказами
+    ## Возможности
+    * На данный момент доступно создание, удаление, редактирование заказов, добавление товаров и получение всех необходимых данных для этих функций.
+    * Готовых интеграций для 1С или популярных CMS на данный момент **нет**.
+    ## Механизм обмена
+    Интеграция происходит посредством реализации REST API (HTTP-запросы на наш сервер, содержащие данные в json)
+
+    Важно понимать, что **мы не осуществляем разработку под нужды клиента**, но готовы оказать консультацию, активно развиваем наш функционал и устраняем проблемы.
+    ### Создание заказа и добавление товара происходит по следующей схеме:
+    1. Проверка наличия товаров на требуемых территориях
+        * реализуется либо полной выгрузкой остатков по складам (подробное описание см. [здесь](/help/05_developers/catalog/unload)), либо поиском информации о конкретном товаре по его идентификатору (подробное описание см. [здесь](/help/05_developers/catalog/search))
+    2. Получение временного ключа (токена), который существует длительное время и в дальнейшем используется в каждом запросе
+    3. Получение необходимых данных по адресам, территориям, видам отгрузки, способам оплаты и т.д.
+    4. Создание заказа с требуемыми параметрами и получение его уникального идентификатора
+    5. Добавление товара в заказ с требуемой территории
+
+    **Данная схема работы рассчитана на b2b-интеграцию, когда две системы учета "смотрят" друг на друга.
+    Предполагается, что клиент создает один заказ и длительное время работает с ним, добавляя товары.
+    Варианта для работы по схеме "1 заказ = 1 товар" нет (однако, вы сможете её реализовать на своей стороне).**
+
+  version: '2.0'
+  x-ui-title: 'Заказы'
+# ══════════════════════════════════════════════════════════
+paths:
+
+  /api/v2/account/payment-types:
+    get:
+      tags:
+        - Типы оплаты
+      summary: Получить словарь, где ключ - идентификатор типа оплаты, значение - мнемокод типа оплаты
+      description: |
+        Идентификаторы никогда не меняются, но доступ к типу оплаты - может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                description: '{ id : code } Где id - идентификатор типа оплаты code - мнемокод типа оплаты'
+                type: object
+                additionalProperties:
+                  type: string
+              example:
+                '3': безнал
+                '2': физ.лицо
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/account/shipment-types:
+    get:
+      tags:
+        - Виды отгрузки
+      summary: Получить словарь, где ключ - идентификатор типа отгрузки, значение - мнемокод типа отгрузки
+      description: |
+        Идентификаторы никогда не меняются, но доступ к типу отгрузки - может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                description: '{ id : code } Где id - идентификатор типа отгрузки code - мнемокод типа отгрузки'
+                type: object
+                additionalProperties:
+                  type: string
+              example:
+                '1': Доставка
+                '2': Самовывоз
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/account/payment-terms:
+    get:
+      tags:
+        - Условия оплаты
+      summary: Получить словарь, где ключ - идентификатор условия оплаты, значение - мнемокод условия оплаты
+      description: 
+        Идентификаторы никогда не меняются, но доступ к условию оплаты - может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                description: '{ id : code } Где id - идентификатор условия оплаты code - мнемокод условия оплаты'
+                type: object
+                additionalProperties:
+                  type: string
+              example:
+                '1': Предоплата
+                '2': Отсрочка
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/addresses:
+    get:
+      tags:
+        - Адреса доставки
+      summary: Получение списка адресов доставки
+      description: |
+        Идентификаторы никогда не меняются, но доступ к адресу - может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PersonalAddress'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/token:
+    get:
+      tags:
+        - Получить токен
+      x-ui-order: -2
+      summary: Получение временного токена, используя HTTP Basic Auth
+      description: |
+        # Базовая авторизация
+        Authorization: Basic #AUTH#
+
+        где #AUTH# - закодированная в Base64 строка 'LOGIN:PASSWORD' пользователя, специализированного для работы по API
+
+        # Общая последовательность авторизации
+        1. Получение временного токена, используя HTTP Basic Auth
+        2. Сохранение токена во временное хранилище
+        3. Использование токена при дальнейших запросах в HTTP-заголовке Authorization. Значение параметра указывается в формате: “Basic <токен>”
+        4. Срок действия токена составляет несколько часов. По истечении срока запросы будут возвращать ошибку авторизации, необходимо будет получать токен заново.
+        5. Для минимизации ошибок авторизации рекомендуется получать токен перед каждой транзакцией работы с заказами
+
+      security:
+        - basicAuth: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                properties:
+                  accessToken: { description: токен, type: string, example: zGX9JWMzoOqonLqxp5_3fSEmgnje06a_ }
+                  tokenType: { description: 'тип токена', type: string, example: basic }
+                type: object
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/version:
+    get:
+      tags:
+        - Получить версию API
+      x-ui-order: -1
+      summary: Получить версию API
+      description: Можно использовать для проверки работоспособности bearer
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                properties:
+                  version: { description: номер версии, type: string, example: '2' }
+                type: object
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/consignee:
+    get:
+      tags:
+        - Грузополучатели
+      summary: Получение списка доступных грузополучателей
+      description: |
+        Идентификаторы никогда не меняются, но доступ к грузополучателям — может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConsigneeInfo'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/images:
+    get:
+      tags:
+        - Изображения
+      summary: Получение списка изображений товара
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/limitParam'
+      responses:
+        200:
+          description: OK
+          headers:
+            x-pagination-current-page:
+              $ref: '#/components/headers/x-pagination-current-page'
+            x-pagination-page-count:
+              $ref: '#/components/headers/x-pagination-page-count'
+            x-pagination-per-page:
+              $ref: '#/components/headers/x-pagination-per-page'
+            x-pagination-total-count:
+              $ref: '#/components/headers/x-pagination-total-count'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CommodityImage'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/orders:
+    post:
+      tags:
+        - Заказы
+      summary: Создание нового заказа
+      description: |
+        > Для заказов с территорий типа "Пункт самовывоза" и "Под заказ" должен быть создан отдельный заказ.
+          При попытке добавить в один заказ товар с разных территорий указанного типа система будет возвращать ошибку
+          "Территория заказа не соответствует территории для добавляемого товара. Создайте новый заказ"
+      security:
+        - apiKey: []
+      requestBody:
+        description: Заказ
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/OrderPickup'
+                - $ref: '#/components/schemas/OrderDelivery'
+      responses:
+        201:
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreated'
+          headers:
+        422:
+          $ref: '#/components/responses/Order-422'
+        401:
+          $ref: '#/components/responses/401'
+    get:
+      tags:
+        - Заказы
+      summary: Получение информации о заказах
+      description: |
+        Заказы упорядочены по дате создания. Поменять порядок сортировки на данный момент нельзя.
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/limitParam'
+      responses:
+        200:
+          description: OK
+          headers:
+            x-pagination-current-page:
+              $ref: '#/components/headers/x-pagination-current-page'
+            x-pagination-page-count:
+              $ref: '#/components/headers/x-pagination-page-count'
+            x-pagination-per-page:
+              $ref: '#/components/headers/x-pagination-per-page'
+            x-pagination-total-count:
+              $ref: '#/components/headers/x-pagination-total-count'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderCreated'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/orders/{order_id}:
+    get:
+      tags:
+        - Заказы
+      summary: Получение информации о заказе
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      responses:
+        201:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreated'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+    put:
+      tags:
+        - Заказы
+      summary: Редактирование заказа
+      description: |
+        Не обязательно передавать все параметры заказа. Можно передать только те, которые изменились.
+        Однако, обратите внимание, что при изменении типа отгрузки на "доставку" есть несколько обязательных полей.
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      requestBody:
+        description: Заказ
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/OrderPickup'
+                - $ref: '#/components/schemas/OrderDelivery'
+      responses:
+        201:
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderCreated'
+          headers:
+        422:
+          $ref: '#/components/responses/Order-422'
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+    delete:
+      tags:
+        - Заказы
+      summary: Удаление заказа
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      responses:
+        204:
+          description: Удален
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+
+  /api/v2/territories:
+    get:
+      tags:
+        - Территории
+      summary: 'Получить список территорий'
+      description: |
+        Идентификаторы никогда не меняются, но доступ к территории - может.
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Territory'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/territories/{territory_id}:
+    get:
+      tags:
+        - Территории
+      summary: Получить конкретную территорию
+      parameters:
+        - name: territory_id
+          in: path
+          description: Уникальный идентификатор территории
+          required: true
+          schema:
+            $ref: '#/components/schemas/Territory/properties/id'
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Territory'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/orders/{order_id}/items:
+    post:
+      tags:
+        - Заказы
+      summary: Добавить товар в заказ
+      description: |
+        > При добавлении товара с такими же параметрами, новой позиции в заказе не будет,
+        вместо этого автоматически увеличится количество в существующей.
+        Для заказов с территорий типа "Пункт самовывоза" и "Под заказ" должен быть создан отдельный заказ.
+        При попытке добавить в один заказ товар с разных территорий указанного типа система будет возвращать ошибку
+        "Территория заказа не соответствует территории для добавляемого товара. Создайте новый заказ"
+
+
+
+        > В рамках одного заказа допускается добавление товаров, относящихся только к одной территории. Для оформления позиций с разных территорий необходимо сформировать отдельные заказы.
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      requestBody:
+        description: Товар
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderItem'
+      responses:
+        201:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderItemCreated'
+          headers:
+        422:
+          $ref: '#/components/responses/OrderItem-422'
+        401:
+          $ref: '#/components/responses/401'
+    get:
+      tags:
+        - Заказы
+      summary: Получение информации о нескольких товарах в заказе
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+        - $ref: '#/components/parameters/pageParam'
+        - $ref: '#/components/parameters/limitParam'
+      responses:
+        200:
+          description: OK
+          headers:
+            x-pagination-current-page:
+              $ref: '#/components/headers/x-pagination-current-page'
+            x-pagination-page-count:
+              $ref: '#/components/headers/x-pagination-page-count'
+            x-pagination-per-page:
+              $ref: '#/components/headers/x-pagination-per-page'
+            x-pagination-total-count:
+              $ref: '#/components/headers/x-pagination-total-count'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderItemCreated'
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+
+  /api/v2/orders/{order_id}/items/{goods_id}/type/{type}/territory/{territory_id}:
+    get:
+      tags:
+        - Заказы
+      summary: Получение информации о конкретном товаре в заказе
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+        - name: goods_id
+          in: path
+          description: Уникальный идентификатор товара (из выгрузки товарных остатков)
+          required: true
+          schema:
+            $ref: '#/components/schemas/Commodity/properties/id'
+        - name: type
+          in: path
+          description: Тип склада
+          required: true
+          schema:
+            $ref: '#/components/schemas/StockType'
+        - name: territory_id
+          in: path
+          description: Уникальный идентификатор территории
+          required: true
+          schema:
+            $ref: '#/components/schemas/Territory/properties/id'
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderItemCreated'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+    put:
+      tags:
+        - Заказы
+      summary: Редактирование информации о конкретном товаре в заказе
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+        - name: goods_id
+          in: path
+          description: Уникальный идентификатор товара (из выгрузки товарных остатков)
+          required: true
+          schema:
+            $ref: '#/components/schemas/Commodity/properties/id'
+        - name: type
+          in: path
+          description: Тип склада
+          required: true
+          schema:
+            $ref: '#/components/schemas/StockType'
+        - name: territory_id
+          in: path
+          description: Уникальный идентификатор территории
+          required: true
+          schema:
+            $ref: '#/components/schemas/Territory/properties/id'
+      requestBody:
+        description: Товар
+        required: true
+        content:
+          application/json:
+            schema:
+              title: Товар для добавления в заказ
+              type: object
+              properties:
+                quantity:
+                  $ref: '#/components/schemas/OrderItem/properties/quantity'
+      responses:
+        201:
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderItemCreated'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+    delete:
+      tags:
+        - Заказы
+      summary: Удаление конкретного товара из заказа
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+        - name: goods_id
+          in: path
+          description: Уникальный идентификатор товара (из выгрузки товарных остатков)
+          required: true
+          schema:
+            $ref: '#/components/schemas/Commodity/properties/id'
+        - name: type
+          in: path
+          description: Тип склада
+          required: true
+          schema:
+            $ref: '#/components/schemas/StockType'
+        - name: territory_id
+          in: path
+          description: Уникальный идентификатор территории
+          required: true
+          schema:
+            $ref: '#/components/schemas/Territory/properties/id'
+      responses: 
+        204:
+          description: Удален
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+  
+  /api/v2/orders/{order_id}/union:
+    get:
+      tags:
+        - Заказы
+      summary: Получение заказов, которые можно объединить с текущим заказом
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrderCreated'
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+    post:
+      tags:
+        - Заказы
+      summary: Объединение заказов с текущим заказом
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      requestBody:
+        description: Номера заказов
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ids:
+                  type: array
+                  items:
+                    type: integer
+                    example: 112807644726
+              required:
+                - ids
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  newOrderId:
+                    type: number
+                    description: Номер объединенного заказа
+                    example: 112837294702
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Единоразово можно объединить не более 15 заказов
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+
+  /api/v2/abcp/add:
+    post:
+      tags:
+        - Корзина АБЦП
+      summary: Добавление товаров в корзину АБЦП
+      security:
+        - apiKey: []
+      requestBody:
+        description: Параметры товарных позиций
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                goods:
+                  type: array
+                  required: true
+                  items:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                        description: Внешний учетный код позиции
+                        example: 'ab-154-678'
+                        required: true
+                      commodity:
+                        type: number
+                        description: Код товара МИМ
+                        example: 86082999127
+                        required: true
+                      territory:
+                        type: number
+                        description: Код территории МИМ
+                        example: 85858701785
+                        required: true
+                      quantity:
+                        type: number
+                        description: Количество товара
+                        example: 8
+                        required: true
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: boolean
+                    description: Удалось ли добавить все товары в корзину
+                    example: false
+                  result:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: number
+                          description: Код позиции в заказах МИМ
+                          example: 123123123
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        status:
+                          type: boolean
+                          description: Удалось ли добавить товар в корзину
+                          example: false
+                        errors:
+                          type: string
+                          description: Описание ошибки добавления товара если такая возникла
+                          example: Не указан код территории
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Нет товаров для обработки
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/abcp/remove:
+    post:
+      tags:
+        - Корзина АБЦП
+      summary: Удаление товаров из корзины АБЦП
+      security:
+        - apiKey: []
+      requestBody:
+        description: Внешние коды подлежащих удалению товаров
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                codes:
+                  type: array
+                  required: true
+                  items:
+                    type: string
+                    description: Внешний учетный код позиции
+                    example: 'ab-154-678'
+                    required: true
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: boolean
+                  result:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: number
+                          description: Код позиции в заказах МИМ
+                          example: 123123123
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        status:
+                          type: boolean
+                          description: Удалось ли удалить товар из корзины
+                          example: false
+                        errors:
+                          type: string
+                          description: Описание ошибки удаления товара если такая возникла
+                          example: Не указан код территории
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Нет товаров для обработки
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/abcp/update:
+    post:
+      tags:
+        - Корзина АБЦП
+      summary: Изменение количества товара в корзине АБЦП
+      security:
+        - apiKey: []
+      requestBody:
+        description: Количество товарных позиций
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                goods:
+                  required: true
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                        description: Внешний учетный код позиции
+                        example: 'ab-154-678'
+                        required: true
+                      quantity:
+                        type: number
+                        description: Количество товара
+                        example: 8
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: boolean
+                  result:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: number
+                          description: Код позиции в заказах МИМ
+                          example: 123123123
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        status:
+                          type: boolean
+                          description: Удалось ли изменить количество товара из корзины
+                          example: false
+                        errors:
+                          type: string
+                          description: Описание ошибки изменения кол-ва товара если такая возникла
+                          example: Не указан код территории
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Нет товаров для обработки
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/abcp/view:
+    get:
+      tags:
+        - Корзина АБЦП
+      summary: Просмотр всех товаров корзины
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: Получение всех товаров корзины
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  basket:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        commodity:
+                          type: number
+                          description: Код товара МИМ
+                          example: 86082999127
+                        territory:
+                          type: number
+                          description: Код территории МИМ
+                          example: 85858701785
+                        quantity:
+                          type: number
+                          description: Количество товара
+                          example: 8
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+    post:
+      tags:
+        - Корзина АБЦП
+      summary: Просмотр товаров корзины выборочно
+      security:
+        - apiKey: []
+      requestBody:
+        description: Получение определенных товаров корзины
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                codes:
+                  type: array
+                  items:
+                    type: string
+                    description: Внешний учетный код позиции
+                    example: 'ab-154-678'
+              required:
+                - codes
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  basket:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        commodity:
+                          type: number
+                          description: Код товара МИМ
+                          example: 86082999127
+                        territory:
+                          type: number
+                          description: Код территории МИМ
+                          example: 85858701785
+                        quantity:
+                          type: number
+                          description: Количество товара
+                          example: 8
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Нет товаров для обработки
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/abcp/checkout:
+    post:
+      tags:
+        - Корзина АБЦП
+      summary: Оформление заказов из товаров корзины
+      security:
+        - apiKey: []
+      requestBody:
+        description: Параметры товарных позиций
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                goods:
+                  type: array
+                  required: true
+                  items:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                        description: Внешний учетный код позиции
+                        example: 'ab-154-678'
+                        required: true
+                      date:
+                        type: string
+                        description: Дата отгрузки
+                        example: 13.09.2024
+                      shiptype:
+                        type: number
+                        description: Тип отгрузки
+                        example: 2
+                        required: true
+                      paytype:
+                        type: number
+                        description: Тип оплаты
+                        example: 1
+                        required: true
+                      payterm:
+                        type: number
+                        description: Условие оплаты
+                        example: 1
+                        required: true
+                      person:
+                        type: string
+                        description: ФИО получателя
+                        example: Иванов Иван
+                      address:
+                        type: number
+                        description: Код адреса клиента МИМ
+                        example: 123123132
+                      phone:
+                        type: number
+                        description: Телефонный номер
+                        example: +7 (900) 555-55-55
+                      time:
+                        type: string
+                        description: Время доставки
+                        example: 8:00
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: boolean
+                  result:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: number
+                          description: Код позиции в заказах МИМ
+                          example: 123123123
+                        code:
+                          type: string
+                          description: Внешний учетный код позиции
+                          example: 'ab-154-678'
+                        status:
+                          type: boolean
+                          description: Удалось ли доавить товар в корзину
+                          example: false
+                        errors:
+                          type: string
+                          description: Описание ошибки добавления товара если такая возникла
+                          example: Не указан код территории
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Нет товаров для обработки
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+
+  /api/v2/oth-order:
+    get:
+      tags:
+        - Заказ ОТХ
+      summary: Получение параметров для создания заказа ОТХ из списка кодов маркировки
+      security:
+        - apiKey: []
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                description: Набор параметров
+                properties:
+                  dateRangeOptions:
+                    type: array
+                    items:
+                      type: string
+                      description: Допустимые даты
+                      example: "10.10.23"
+                  receivePayTypeOptions:
+                    type: object
+                    example:
+                      '0': Предоплата
+                      '1': Отсрочка
+                  othTerritories:
+                    type: object
+                    example:
+                      '168753135': "Нижневальский склад"
+                  consigneeOptions:
+                    type: object
+                    example:
+                      '873568125': "ООО Директор (123000, Москва, ул. Варварка, 1)"
+                      '865908483': "ООО Менеджер (123000, Москва, ул. Ильинка, 55)"
+          headers:
+        401:
+          $ref: '#/components/responses/401'
+    post:
+      tags:
+        - Заказ ОТХ
+      summary: Создание заказа ОТХ из списка кодов маркировки
+      security:
+        - apiKey: []
+      requestBody:
+        description: Параметры заказа
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orderDate:
+                  type: string
+                  example: "12.09.24"
+                receivePayType:
+                  type: integer
+                  example: 1
+                consignee:
+                  type: integer
+                  example: 102083556233
+                othTerritory:
+                  type: integer
+                  example: 105055539444
+                marks:
+                  type: array
+                  items:
+                    type: string
+                    example: "0104608007295215TG8Jxl'kz"
+              required:
+                - orderDate
+                - receivePayType
+                - othTerritory
+                - marks
+      responses:
+        200:
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  marks_data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: integer
+                          description: Порядковый номер товара в заказе
+                          example: 1
+                        mark:
+                          type: string
+                          description: Код маркировки
+                          example: 1
+                        success:
+                          type: boolean
+                          description: Успешно ли добвавлен товар в заказ
+                          example: true
+                        code:
+                          type: integer
+                          description: Идентификатор товара
+                          example: 1056865711
+                        name:
+                          type: integer
+                          description: Имя товара
+                          example: "КАМА  195/75/16"
+                  success:
+                    type: boolean
+                    description: Успешно ли создан заказ
+                    example: 1
+                  error:
+                    type: string
+                    description: Описание ошибки создания заказа если такая возникла
+                    example: 1
+                  order_id:
+                    type: integer
+                    description: Идентификатор созданного заказа если он был успешно создан
+                    example: 1
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Не указано поле marks
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+
+  /api/v2/orders/{order_id}/approve:
+    post:
+      tags:
+        - Заказы
+      summary: Запустить автоотгрузку для заказа
+      description: |
+        > Заказ можно отправить на отгрузку если адрес доставки есть в графике регулярных перевозок.
+
+        > Внимание: неоплаченный предоплатный заказ нельзя отправлять на отгрузку
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: '#/components/parameters/orderId'
+      responses:
+        200:
+          description: OK (пустой ответ в случае успеха)
+          headers:
+        400:
+          description: Bad Request
+          content:
+            application/json:
+              example:
+                name: Bad Request
+                message: Неприменимо для заказов самовывозом
+                code: 0
+                status: 400
+              schema:
+                $ref: '#/components/schemas/Error'
+        401:
+          $ref: '#/components/responses/401'
+        404:
+          $ref: '#/components/responses/404'
+
+# ══════════════════════════════════════════════════════════
+
+components:
+
+  examples:
+    gatewayMessageNotAvailable:
+      summary: Технические работы на сервере
+      value:
+        field: gatewayMessage
+        message: Ведутся технические работы на сервере. Пожалуйста, попробуйте позже.
+
+  # ══════════════════════════════════════════════════════════
+  headers:
+    x-pagination-current-page:
+      description: Номер текущей страницы
+      schema:
+        type: integer
+        example: 1
+    x-pagination-page-count:
+      description: Количество страниц
+      schema:
+        type: integer
+        example: 2
+    x-pagination-per-page:
+      description: Записей на страницу
+      schema:
+        type: integer
+        example: 20
+    x-pagination-total-count:
+      description: Записей всего
+      schema:
+        type: integer
+        example: 33
+
+  # ══════════════════════════════════════════════════════════
+  parameters:
+
+    pageParam:
+      name: page
+      in: query
+      description: Номер страницы
+      schema:
+        type: integer
+      example: 1
+
+    limitParam:
+      name: per-page
+      in: query
+      description: Количепство записей на страницу
+      schema:
+        type: integer
+      example: 50
+
+    orderId:
+      name: order_id
+      in: path
+      description: Уникальный идентификатор заказа
+      required: true
+      schema:
+        type: integer
+      example: 101679153554
+
+  # ══════════════════════════════════════════════════════════
+  schemas:
+
+    FieldError:
+      type: object
+      title: Ошибка в поле
+      properties:
+        field:
+          description: Название поля
+          type: string
+        message:
+          description: Описание ошибки
+          type: string
+
+    Error:
+      type: object
+      title: Ошибка
+      properties:
+        name:
+          type: string
+          description: Название ошибки
+        message:
+          type: string
+          description: Описание ошибки
+        code:
+          type: integer
+          description: Код ошибки
+        status:
+          type: integer
+          description: HTTP-статус ответа
+
+    ConsigneeInfo:
+      title: Грузополучатель
+      properties:
+        id:
+          description: Уникальный идентификатор грузополучателя
+          type: string
+          example: '123456'
+        code:
+          description: Краткое наименование (мнемокод)
+          type: string
+          example: МАНЕЖ
+        address:
+          description: 'Адрес грузополучателя'
+          type: string
+          example: г. Москва, улица Манежная, 2
+      type: object
+
+    PersonalAddress:
+      title: Адрес доставки
+      properties:
+        id:
+          description: Уникальный идентификатор адреса'
+          type: string
+          example: '1243'
+        address:
+          description: Адрес
+          type: string
+          example: 'г. Москва, улица Манежная, 2'
+      type: object
+
+    CommodityType:
+      title: Тип товара
+      example: 1
+      description: |
+        * `1` Легковые шины
+        * `2` Легковые диски
+        * `3` Грузовые шины
+        * `4` Грузовые диски
+        * `5` Секретки
+        * `6` Крепеж
+        * `7` Прочее
+        * `8` Автохимия
+        * `9` Автотовары
+      type: integer
+      enum:
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+        - 7
+        - 8
+        - 9
+
+    OrderStatus:
+      title: Статус заказа
+      type: string
+      example: '0'
+      description: |
+        * `0` создано
+        * `5` возвращено
+        * `10` согласовано
+        * `15` отказано
+        * `20` подтверждено
+        * `30` ожидается приход
+        * `40` поступило на склад
+        * `50` готово к отгрузке
+        * `55` готово к выдаче'
+        * `60` в работе
+        * `70` отгружено
+        * `90` без резерва
+        * `95` резерв
+      enum:
+        - '0'
+        - '5'
+        - '10'
+        - '15'
+        - '20'
+        - '30'
+        - '40'
+        - '50'
+        - '55'
+        - '60'
+        - '70'
+        - '90'
+        - '95'
+
+    Commodity:
+      title: Товар
+      type: object
+      properties:
+        id:
+          description: Уникальный идентификатор товара (из выгрузки товарных остатков)
+          type: string
+          example: '85900156799'
+
+    CommodityImage:
+      title: Изображение товара
+      properties:
+        id:
+          $ref: '#/components/schemas/Commodity/properties/id'
+        url:
+          description: Ссылка на скачивание изображения
+          type: string
+          example: https://webmim.svrauto.ru/images/101626573900_1.jpg
+        type:
+          $ref: '#/components/schemas/ImageType'
+      type: object
+
+    ImageType:
+      title: Тип изображения
+      description: |
+        * `thumbnail` Изображение для предпросмотра
+        * `full` Полное изображение
+      type: string
+      enum:
+        - thumbnail
+        - full
+      example: thumbnail
+
+    Order:
+      title: Заказ
+      description: Общие поля при создаии заказа
+      type: object
+      properties:
+        externalNumber:
+          description: Номер заказа в вашей Системе
+          example: '1'
+          type: string
+          maxLength: 40
+          nullable: true
+        customerName:
+          description: Имя вашего покупателя
+          example: Антон
+          type: string
+          maxLength: 160
+          nullable: true
+        customerAddress:
+          description: Адрес вашего покупателя
+          example: г. Балашиха шоссе Энтузиастов, 84
+          type: string
+          maxLength: 240
+          nullable: true
+        customerPhone:
+          description: Телефон вашего покупателя
+          example: +7(495)555-55-55
+          type: string
+          maxLength: 20
+          nullable: true
+        customerMail:
+          description: Почта вашего покупателя
+          example: anton@test.ru
+          type: string
+          maxLength: 240
+          nullable: true
+        wayBill:
+          description: Водитель, машина для самовывоза
+          example: ''
+          type: string
+          nullable: true
+        noteForSupplier:
+          description: Заметка для поставщика
+          example: ''
+          type: string
+          maxLength: 240
+          nullable: true
+        noteForSelf:
+          description: Заметка для себя
+          example: ''
+          type: string
+          maxLength: 240
+          nullable: true
+        orderGroupId:
+          description: Идентификатор группы заказов
+          type: string
+          example: null
+          nullable: true
+        consigneeId:
+          $ref: '#/components/schemas/ConsigneeInfo/properties/id'
+
+    OrderPickup:
+      title: Заказ на самовывоз
+      allOf:
+        - $ref: '#/components/schemas/Order'
+        - type: object
+          required:
+            - orderDate
+            - paymentType
+            - shipmentType
+            - paymentTerms
+          properties:
+            orderDate:
+              description: dd.mm.yy Дата доставки или самовывоза (не создания)
+              type: string
+              example: '27.03.22'
+            paymentType:
+              description: Идентификатор типа оплаты.
+              type: number
+              example: '1'
+            shipmentType:
+              description: Идентификатор типа отгрузки.
+              type: number
+              example: '2'
+            paymentTerms:
+              description: Идентификатор условий оплаты.
+              type: number
+              example: '1'
+
+    OrderDelivery:
+      title: Заказ на доставку
+      allOf:
+        - $ref: '#/components/schemas/OrderPickup'
+        - type: object
+          required:
+            - deliveryAddressId
+            - deliveryTime
+            - deliveryPerson
+            - deliveryPhone
+          properties:
+            deliveryAddressId:
+              $ref: '#/components/schemas/PersonalAddress/properties/id'
+            deliveryTime:
+              description: Время доставки
+              maxLength: 200
+              type: string
+              example: '22-00'
+            deliveryPerson:
+              description: Контактное лицо
+              maxLength: 160
+              type: string
+              example: Алексей
+            deliveryPhone:
+              description: Контактный телефон в формате +7(000)000-00-00
+              pattern: \+[0-9]\([0-9]{3}\)[0-9]{3}-[0-9]{2}-[0-9]{2}
+              type: string
+              example: +7(495)555-55-55
+            deliveryPhoneAdditional:
+              description: Добавочный номер для контактного телефона
+              type: string
+              example: '42'
+            deliveryPhone2:
+              description: Дополнительный контактный телефон в формате +7(000)000-00-00
+              pattern: \+[0-9]\([0-9]{3}\)[0-9]{3}-[0-9]{2}-[0-9]{2}
+              type: string
+              example: +7(495)555-55-55
+            deliveryPhoneAdditional2:
+              description: Добавочный номер для дополнительного контактного телефона
+              type: string
+              example: '42'
+
+    OrderCreated:
+      title: Созданный заказ
+      allOf:
+        - $ref: '#/components/schemas/OrderDelivery'
+        - type: object
+          properties:
+            id:
+              description: Уникальный идентификатор заказа
+              type: integer
+              example: 101679153554
+            number:
+              description: Номер заказа
+              type: integer
+              example: 1742199
+            agentId:
+              description: не используется
+              type: integer
+              example: null
+              nullable: true
+            legalEntity:
+              description: не используется
+              type: string
+              example: null
+              nullable: true
+            rushOrder:
+              description: не используется
+              type: integer
+              example: 0
+            createdBy:
+              description: Логин автора заказа
+              type: string
+            createDate:
+              description: Дата и время создания заказа в формате dd.mm.yy hh:mm:ss
+              type: string
+              example: 25.03.22 13:41:17
+            statusCode:
+              $ref: '#/components/schemas/OrderStatus'
+              nullable: true
+            statusDescription:
+              description: Описание статуса (см. statusCode)
+              type: string
+              example: создано
+              nullable: true
+            deliveryRequests:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                    example: 119956077576
+                  orderId:
+                    type: integer
+                    example: 119925845497
+                  monitorStatus:
+                    type: string
+                    example: Доставка
+                  monitorLink:
+                    type: string
+                    example: https://yandex.ru/courier/tracking/98f5c252-c66c-495c-bfd6-304ba785f14a
+                  trackNumber:
+                    type: string
+                  dateShipping:
+                    type: string
+                    example: 27.03.25
+            driverInfo:
+              description: Водитель
+              type: string
+              nullable: true
+
+    Territory:
+      title: Территория
+      description: Территория (склад) для заказа товара
+      type: object
+      properties:
+        id:
+          description: Уникальный идентификатор территории
+          type: string
+          example: '85858701785'
+        code:
+          description: Уникальный мнемокод территории
+          type: string
+          example: Электроуг.
+        address:
+          description: Адрес территории
+          type: string
+          example: МО, Ногинский р-н, г. Электроугли, ул. Железнодорожная, вл.26, стр.1, ЛК «Восток-Авто»
+
+    StockType:
+      title: Тип склада
+      description: |
+        * `0` общий склад
+        * `1` гарант
+        * `2` ваш резерв
+      type: integer
+      enum:
+        - 0
+        - 1
+        - 2
+      example: 0
+
+    OrderItem:
+      title: Товар для добавления в заказ
+      type: object
+      properties:
+        stockType:
+          $ref: '#/components/schemas/StockType'
+        territoryId:
+          $ref: '#/components/schemas/Territory/properties/id'
+        goodsId:
+          $ref: '#/components/schemas/Commodity/properties/id'
+        quantity:
+          description: Количество
+          type: integer
+          example: 4
+
+    OrderItemCreated:
+      title: Товар в заказе
+      type: object
+      allOf:
+        - $ref: '#/components/schemas/OrderItem'
+        - type: object
+          properties:
+            price:
+              description: Цена за единицу
+              type: integer
+              example: 5665
+            orderId:
+              description: Уникальный идентификатор заказа
+              type: integer
+              example: 101679153554
+            goodsName:
+              description: Наименование
+              type: string
+              example: SATOYA  185/75/16  R 104/102C  Cargo S
+            sum:
+              description: Сумма
+              type: integer
+              example: 22660
+
+  # ══════════════════════════════════════════════════════════
+  responses:
+
+    404:
+      description: Данные не найдены
+      content:
+        application/json:
+          example:
+            name: Not Found
+            message: 'Object not found: 10195549970'
+            code: 0
+            status: 404
+          schema:
+            $ref: '#/components/schemas/Error'
+      
+    401:
+      description: Ошибка авторизации
+      content:
+        application/json:
+          example:
+            name: Unauthorized
+            message: Your request was made with invalid credentials.
+            code: 0
+            status: 401
+          schema:
+            $ref: '#/components/schemas/Error'
+
+    422:
+      description: Ошибка при обработке данных
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/FieldError'
+          
+    Order-422:
+      description: Ошибка при обработке данных
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/FieldError'
+          examples:
+            gatewayMessageNotAvailable:
+              $ref: '#/components/examples/gatewayMessageNotAvailable'
+            paymentType:
+              summary: Недоступен тип оплаты
+              value:
+                field: paymentType
+                description: 'Вам недоступен этот тип оплаты (paymentType: 44430634001)'
+            gatewayMessageDate:
+              summary: Некорректная дата
+              value:
+                field: gatewayMessage
+                message: Нельзя создавать заказ задним числом.
+            deliveryAddressId:
+              summary: Необходимо заполнить параметр
+              value:
+                field: deliveryAddressId
+                message: При значении shipmentType = «1» необходимо заполнить «deliveryAddressId»
+      
+    OrderItem-422:
+      description: 'Ошибка при обработке данных'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/FieldError'
+          examples:
+            gatewayMessageNotAvailable:
+              $ref: '#/components/examples/gatewayMessageNotAvailable'
+            gatewayMessageOrderLimit:
+              summary: Вы превысили дневной лимит заказа товара
+              value:
+                field: gatewayMessage
+                message: >
+                  Вы превысили дневной лимит заказа товара “КОРДИАНТ  175/65/14  Q  Полар SL PW-404” на дату “04.04.2022” на “27” единиц.
+                  Для получения информации о возможности снятия ограничения, пожалуйста, обратитесь к Вашему менеджеру.
+            notEnough:
+              summary: Недостаточно товара
+              value:
+                field: checkMessage
+                message: Недостаточно товара на территории 85858701785
+            differentTerritory:
+              summary: В заказе есть товары с территории другого типа 
+              value:
+                field: checkMessage
+                message: >
+                  Невозможно добавить товар так как в заказе уже есть товары другого типа территории.
+                  Например, в одном заказе не могут одновременно находится товары "со склада" и "под заказ".
+      
+  # ══════════════════════════════════════════════════════════
+  securitySchemes:
+
+    basicAuth:
+      type: http
+      description: Получение временного токена, используя HTTP Basic Auth
+      scheme: basic
+
+    apiKey:
+      type: apiKey
+      description: Временный токен, для работы с API, полученный через HTTP Basic Auth
+      name: bearer
+      in: header
